@@ -63,11 +63,14 @@ same page. Never rename it, never publish a second page with that title.
    `summary, status, priority, duedate, updated, labels, customfield_10016` (story points).
 2. For every in-flight ticket, read its newest comment with `listJiraIssueComments`
    (`orderBy: -created`, `maxResults: 1`). Backlog tickets need no comment.
-3. Write `tickets.json` in the scratchpad: an array of
+3. Write `tickets.json` in the scratchpad **from this run's search result only**: an array of
    `{key, summary, status, statusCategory, priority, due, points, updated, labels,
    lastComment: {created, author, excerpt}}`. `statusCategory` is `new` (To Do/Backlog),
    `indeterminate` (in progress) or `done`. `excerpt` is the comment's first ~200 characters
    with markdown stripped. Leave `lastComment` out when there is none.
+   Never patch or merge a `tickets.json` from an earlier run. A ticket that left the search result (moved to
+   Done, reassigned) must disappear from the board, and only a file rebuilt from the result guarantees that.
+   A cached comment may be reused only when the ticket's `updated` time is unchanged.
 
 ## Step 2: Gather delivery facts
 
