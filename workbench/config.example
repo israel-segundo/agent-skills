@@ -1,0 +1,21 @@
+# Workbench configuration. Copy to ~/.config/workbench/config and fill in.
+# Plain shell syntax (KEY=value), read by gather.sh and workbench.mjs.
+# Keep the filled-in copy somewhere private: it names your org's repo and Jira site.
+
+# Required: comma-separated owner/repo list searched for PRs. The first one is also used
+# to link bare PR numbers like #123 in card text.
+WORKBENCH_REPOS=your-org/your-repo
+
+# Required for ticket links: Jira browse base URL, with the trailing slash.
+WORKBENCH_JIRA_BASE=https://your-company.atlassian.net/browse/
+
+# Jira cloud id of that site (UUID). Optional; when unset the skill asks the Jira integration
+# for the accessible site.
+WORKBENCH_JIRA_CLOUD_ID=
+
+# Optional: folder holding your plan notes, searched recursively for *plan*.md files whose
+# path contains the ticket key. Leave empty to skip plan lookups.
+WORKBENCH_PLANS_DIR="$HOME/path/to/plans"
+
+# Optional: GitHub deployment environment that means "live in production".
+WORKBENCH_PROD_ENV=production
