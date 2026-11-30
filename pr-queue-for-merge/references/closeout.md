@@ -31,11 +31,34 @@ the default branch's new head (`git fetch`, then `git show <remote>/<base>:<path
 Only when `LAST_SLICE=1`, or when there's no plan and the ticket has no other open PR
 (`gh pr list --repo "$NWO" --search "<KEY> in:title,body" --state open`):
 
-1. Write a two-line comment to a file: what merged (PR link, one clause), and that the
-   ticket is done.
-2. Run **jira-transition** with `--to done --comment-file <file>`; this run authorizes it.
-   A NOOP (for example the ticket sits in a testing status the workflow won't skip) or a
-   missing Jira transport is fine; note it.
+1. **Collect the work still pending after the merge.** Read both sources:
+   - **the plan:** every unchecked item (`- [ ]`, or one marked `PENDING`) under an
+     after-merge, post-merge, post-deploy, rollout or backfill heading, such as
+     `### After merge`;
+   - **the merged PRs' bodies:** every bullet under a `Deployment & Rollout` or
+     `Pre/Post-Deployment Actions` section, across all of this ticket's merged PRs
+     (`gh pr list --repo "$NWO" --search "<KEY> in:title,body" --state merged --json number,body`).
+     Keep only the ones nobody has recorded as done.
+
+   For each item, note **when** it runs (pre-deploy, post-deploy, or ongoing, such as a
+   week of alert watching), **which environments** it covers, the exact command, and how
+   to tell it's done. Take these from the source; never invent them. When the source
+   doesn't say, write "not stated" rather than guess.
+2. **Pick the target status:**
+   - **Anything pending** (manual checks, re-mints, backfills, migrations, alert watching)
+     → `--to testing`. The ticket isn't done until those run.
+   - **Nothing pending** → `--to done`.
+3. **Write the comment to a file**, in the markdown or wiki markup the transport takes:
+   - one line on what merged (PR link, one clause);
+   - for `testing`, a table of the pending items (task, when, environment, done when),
+     and a line saying nothing is needed before deploy when that's true;
+   - for `done`, one line saying the ticket is done.
+4. Run **jira-transition** with `--to <testing|done> --if-category new,indeterminate
+   --comment-file <file>`; this run authorizes it. When the project's config has no
+   `testing` mapping, the literal name `testing` still matches a "Testing" transition,
+   because the match ignores case. A NOOP (for example the workflow has no Testing status,
+   or the ticket is already past it) or a missing Jira transport is fine; note it. Never
+   fall back from `testing` to `done`.
 
 Otherwise skip: other slices are still coming.
 

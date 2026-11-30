@@ -7,12 +7,13 @@ description: >-
   fails or hangs it takes the PR out of the queue, reads the failure, and re-queues only what
   the evidence proves flaky (an infrastructure failure, or a test the diff can't reach that
   passed on an equivalent tree); anything else stops with links. Once merged it marks the
-  slice MERGED in a plan outside the repo, moves the ticket to Done on the last slice, and
-  removes the branch and worktree. Takes a PR number or URL, or the current branch's PR. Ends
+  slice MERGED in a plan outside the repo. On the last slice it moves the ticket to Testing
+  when post-merge checks or backfills are still pending, listing each one with its timing
+  and environments, and to Done otherwise. Then it removes the branch and worktree. Takes a PR number or URL, or the current branch's PR. Ends
   with NEXT and RESULT lines. Use when an approved PR should merge without you watching it.
 license: Unlicense
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   portability: >-
     Written to the Agent Skills open standard. Body uses shell (git/gh/jq) rather than
     host-specific tools. Polling runs through scripts/watch-queue.sh in bounded calls, so a
@@ -54,9 +55,10 @@ what [`references/diagnose.md`](references/diagnose.md) proves flaky; everything
   times; with no merge queue, merging it with the repo's own method
 - removing this PR from the queue when one of its merge-group checks failed or hung, and
   cancelling a workflow run that belongs only to this PR's merge group when it hangs
-- after the merge: editing the branch's plan when it lives outside the repo, one Jira
-  transition to Done with one short comment (last slice only), and deleting the PR's local
-  branch and worktree
+- after the merge: editing the branch's plan when it lives outside the repo; on the last
+  slice only, one Jira transition with one comment: to Testing when post-merge checks,
+  backfills or deploy steps are still pending, otherwise to Done; and deleting the PR's
+  local branch and worktree
 
 It does **not** cover: `--admin` or any bypass of required reviews or checks, touching another
 PR's queue entry or runs, pushing or editing code, force anything, editing an in-repo plan
@@ -233,8 +235,10 @@ It reads a finished job's log even while the rest of the run is still going. The
 ## Steps 6–8: Plan, ticket, cleanup
 
 Follow [`references/closeout.md`](references/closeout.md): mark the slice `MERGED` in a plan
-outside the repo and compute `NEXT`; move the ticket to Done only when this was the last
-slice; then delete the local branch and worktree (skipped with `--no-cleanup`, or when they
+outside the repo and compute `NEXT`; only when this was the last slice, move the ticket to
+Testing (with a comment listing each pending check or backfill, when it runs and in which
+environments) if the plan or the merged PRs still list post-merge work, otherwise to Done;
+then delete the local branch and worktree (skipped with `--no-cleanup`, or when they
 have uncommitted changes). Each of these is skipped, with the reason, when it doesn't apply.
 
 ## Step 9: Report and release
