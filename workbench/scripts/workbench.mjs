@@ -25,6 +25,11 @@ import { homedir } from 'node:os';
 const JIRA_BASE = (process.env.WORKBENCH_JIRA_BASE ?? '').trim();
 
 const DAY = 86400000;
+// The reverse wording: this ticket holds another one up ("blocks", "has to be done before", ...).
+const HOLDS_UP = /\b(blocks|(?:is )?(?:a )?(?:prerequisite|dependency) (?:of|for)|(?:has|have) to be (?:done|finished|completed) before|(?:should|must) (?:start|be done|be finished|be completed) before|precedes|is followed by|is waited on by)\b/i;
+// A link counts as "this ticket depends on the other one" when its wording, read from this ticket's side,
+// says so. Jira link types differ per site ("is blocked by", "should start after", ...), so match phrases.
+const DEPENDS_ON = /\b(blocked by|depends on|dependent on|waits? (?:for|on)|waiting (?:for|on)|(?:should |must |has to )?(?:start|begin) after|(?:to be )?(?:done|finished|completed) after|follows|preceded by)\b/i;
 const [cmd, a, b] = process.argv.slice(2);
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
 
@@ -110,6 +115,21 @@ function deriveRow(t, facts, now) {
   const inCodeReview = /code review|in review/i.test(t.status);
   // Machine assignment: Jira labels shaped worker-<machine-name>. Show just the machine name.
   const workers = (t.labels ?? []).filter((l) => /^worker-./i.test(l)).map((l) => l.replace(/^worker-/i, ''));
+  // Blocked: depends on a ticket that is not done yet. A finished dependency no longer blocks.
+  const blockers = (t.links ?? [])
+    .filter((l) => DEPENDS_ON.test(l.relation ?? '') && l.statusCategory !== 'done')
+    .map((l) => ({ key: l.key, relation: l.relation, status: l.status ?? '', summary: l.summary ?? '' }));
+  // Blocking: holds up tickets that are not done yet. Holding up a finished ticket means nothing.
+  const blocking = (t.links ?? [])
+    .filter((l) => HOLDS_UP.test(l.relation ?? '') && l.statusCategory !== 'done')
+    .map((l) => ({ key: l.key, status: l.status ?? '', summary: l.summary ?? '' }));
+  const blockedText = blockers.length
+    ? blockers.map((b) => `${b.relation} ${b.key}${b.status ? ` (${b.status})` : ''}`).join('; ').replace(/^is /i, '').replace(/^./, (c) => c.toUpperCase())
+    : '';
+  if (blockers.length && next.kind === 'action') {
+    const then = next.text.charAt(0).toLowerCase() + next.text.slice(1);
+    next = { kind: 'waiting', text: `${blockedText}. Then: ${then}` };
+  }
   const flags = [];
   if (workers.length > 1) flags.push({ level: 'info', text: `Assigned to several machines: ${workers.join(', ')}.` });
   if (inCodeReview && total > 0 && !codeReviewOk) flags.push({ level: 'warn', text: 'Jira says Code Review, but the last PR is not up for review. Should be In Progress.' });
@@ -145,6 +165,9 @@ function deriveRow(t, facts, now) {
     points: t.points ?? null,
     updated: t.updated ?? '',
     workers,
+    blockers,
+    blockedText,
+    blocking,
     backlog: t.statusCategory === 'new',
     slice: { label, total, totalKnown, items: slices.map((s) => ({ n: s.n, pr: s.pr?.number ?? s.planPr ?? null, kind: s.kind, url: s.url, tag: s.tag, prod: !!s.prodAt })) },
     next,
@@ -220,6 +243,13 @@ a.seg:hover{outline:1px solid var(--fg)}
 .flag.info{border-left-color:var(--info)}
 .meta{font:500 11px var(--mono);color:var(--muted);display:flex;flex-wrap:wrap;gap:2px 12px}
 .meta span{white-space:nowrap}
+.card.blocked{background-image:repeating-linear-gradient(135deg,rgba(180,54,31,.06) 0 8px,transparent 8px 16px);border-left-color:var(--act);border-left-style:dashed}
+.pill-fire{font:700 11px var(--mono);color:var(--wait);background:var(--wait-bg);border:1px solid var(--seg-open);border-radius:999px;padding:0 7px;font-variant-numeric:tabular-nums}
+.pill-fire .ico{font-family:system-ui,"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;margin-right:3px}
+.pill-blocked{font:700 10px var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--act);background:var(--act-bg);border:1px solid var(--act);border-radius:2px;padding:0 6px}
+.pill-blocked .ico{font-family:system-ui,"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;margin-right:3px}
+.blk{font:500 12px var(--mono);color:var(--act);overflow-wrap:anywhere}
+.summary li.blk-chip{border-color:var(--act);color:var(--act)}.summary li.blk-chip b{color:var(--act)}
 .more{background:var(--panel);border:1px dashed var(--ink-soft);border-radius:2px;color:var(--ink);font:500 12px var(--mono);padding:7px;cursor:pointer}
 .more:hover{border-color:var(--ink)}
 .empty{color:var(--muted);font:12px var(--mono);padding:6px 4px}
@@ -266,23 +296,30 @@ chip('need you',live.filter(function(r){return r.next.kind==='action'}).length);
 chip('waiting',live.filter(function(r){return r.next.kind==='waiting'}).length);
 chip('ready to close',live.filter(function(r){return r.next.kind==='validate'}).length);
 var mm=live.filter(hasWarn).length; if(mm)chip('status mismatch',mm,true);
+var bl=rows.filter(function(r){return (r.blockers||[]).length>0}).length; if(bl){chip('blocked',bl,true);sum.lastChild.className='blk-chip'}
 chip('backlog',rows.length-live.length);
 var known=['Backlog','To Do','In Progress','Code Review'];
 var names=[];rows.forEach(function(r){if(names.indexOf(r.status)<0)names.push(r.status)});
 var cols=known.filter(function(n){return names.indexOf(n)>=0||n==='Backlog'||n==='In Progress'||n==='Code Review'});
 names.forEach(function(n){if(cols.indexOf(n)<0)cols.push(n)});
 var order={action:0,waiting:1,validate:2};
-function rank(r){return (hasWarn(r)?0:1)*10+(order[r.next.kind]||0)}
+function isBlocked(r){return (r.blockers||[]).length>0}
+// Blocked cards sort last in active columns (nothing to do yet) but first in Backlog and To Do, so they are never hidden behind "Show more".
+function rank(r){return (hasWarn(r)?0:1)*100+(isBlocked(r)?(r.backlog?-10:10):0)+(order[r.next.kind]||0)}
 function card(r){
- var c=el('article','card'+(hasWarn(r)?' mismatch':'')+(r.backlog?'':' k-'+r.next.kind));
+ var blocked=(r.blockers||[]).length>0;
+ var c=el('article','card'+(hasWarn(r)?' mismatch':'')+(blocked?' blocked':'')+(r.backlog?'':' k-'+r.next.kind));
  var top=el('div','top');
  var k;if(r.url){k=el('a','key',r.key);k.href=r.url;k.target='_blank';k.rel='noopener'}else{k=el('span','key',r.key)}top.appendChild(k);
  var ch=el('div','chips');
+ if(blocked){var bp=el('span','pill-blocked');bp.appendChild(el('span','ico','\uD83D\uDEA7'));bp.appendChild(document.createTextNode('Blocked'));bp.title=r.blockedText;ch.appendChild(bp)}
+ if((r.blocking||[]).length){var fp=el('span','pill-fire');fp.appendChild(el('span','ico','\uD83D\uDD25'));fp.appendChild(document.createTextNode(String(r.blocking.length)));fp.title='Blocking '+r.blocking.map(function(b){return b.key+(b.status?' ('+b.status+')':'')}).join(', ');ch.appendChild(fp)}
  (r.workers||[]).forEach(function(w){var m=el('span','machine');var ic=el('span','ico','\uD83D\uDCBB');m.appendChild(ic);m.appendChild(document.createTextNode(w));m.title='Assigned to machine '+w;ch.appendChild(m)});
  if(r.points!=null)ch.appendChild(el('span',null,r.points+' pts'));
  if(r.priority&&r.priority!=='Lowest'&&r.priority!=='Low')ch.appendChild(el('span',null,r.priority));
  top.appendChild(ch);c.appendChild(top);
  c.appendChild(rich('p','sum',r.summary));
+ if(blocked&&r.backlog)c.appendChild(rich('div','blk',r.blockedText));
  if(!r.backlog){
   var n=el('div','next');n.appendChild(el('span','tag '+r.next.kind,r.next.kind==='action'?'Do':r.next.kind==='waiting'?'Wait':'Check'));
   n.appendChild(rich('span','nt',r.next.text));c.appendChild(n);

@@ -61,13 +61,21 @@ same page. Never rename it, never publish a second page with that title.
    `assignee = currentUser() AND statusCategory != Done AND issuetype != Epic ORDER BY updated DESC`
    (epics are containers, not work, so they never appear on the board), fields
    `summary, status, priority, duedate, updated, labels, customfield_10016` (story points).
-2. For every in-flight ticket, read its newest comment with `listJiraIssueComments`
+2. Read the issue links with a second search over the same JQL: `fields: ["issuelinks"]` and
+   `view: "full"` (the compact view drops links). Each link has a `type` (with `inward` and `outward`
+   wording) and either an `inwardIssue` or an `outwardIssue` carrying the other ticket's `key`, `summary`
+   and `status` (`name` and `statusCategory.key`).
+3. For every in-flight ticket, read its newest comment with `listJiraIssueComments`
    (`orderBy: -created`, `maxResults: 1`). Backlog tickets need no comment.
-3. Write `tickets.json` in the scratchpad **from this run's search result only**: an array of
+4. Write `tickets.json` in the scratchpad **from this run's search result only**: an array of
    `{key, summary, status, statusCategory, priority, due, points, updated, labels,
+   links: [{relation, key, summary, status, statusCategory}],
    lastComment: {created, author, excerpt}}`. `statusCategory` is `new` (To Do/Backlog),
    `indeterminate` (in progress) or `done`. `excerpt` is the comment's first ~200 characters
    with markdown stripped. Leave `lastComment` out when there is none.
+   For each link, `relation` is the wording from this ticket's side: `type.inward` for an `inwardIssue`,
+   `type.outward` for an `outwardIssue` (so "is blocked by" or "blocks"), and `statusCategory` is the other
+   ticket's `statusCategory.key`. Keep every link; the derive step decides which ones matter.
    Never patch or merge a `tickets.json` from an earlier run. A ticket that left the search result (moved to
    Done, reassigned) must disappear from the board, and only a file rebuilt from the result guarantees that.
    A cached comment may be reused only when the ticket's `updated` time is unchanged.
@@ -102,6 +110,11 @@ The rules are mechanical so the same facts always give the same result:
   Progress". An in-progress ticket whose last PR is up for review gets an info flag "Could move to
   Code Review".
 - **Stale comment**: a flag when the newest merge is newer than the ticket's last comment.
+- **Blocked**: a ticket is blocked when one of its links, read from its own side, says it depends on another
+  ticket ("is blocked by", "depends on", "waits for", "should start after", "has to be done after", "follows",
+  "preceded by") and that other ticket is not Done. A dependency that is already Done no longer blocks, and
+  "blocks" or "relates to" links never make a ticket blocked. A blocked ticket whose next step was "Do" becomes
+  "Wait" with the blocker named, and the original step is kept after "Then:".
 
 The board has one column per Jira status in the order Backlog, To Do, In Progress, Code Review, then any
 other status. Within a column, cards with a mismatch warning come first, then "Do", "Wait", "Check".
@@ -109,6 +122,13 @@ The Backlog column shows six cards and a "Show more" button.
 The page is a light blueprint: graph-paper background, blue drafting lines, monospace lettering, dimension-line
 column headers and a drawing title block. A tools emoji heads the page and each machine pill carries a laptop
 emoji. The `<title>` stays plain `My Workbench` (no emoji) because machines find the page by that exact title.
+A ticket that holds up other tickets (a "blocks" link to a ticket that is not Done) gets a `🔥 N` pill, where
+`N` is how many unfinished tickets it is holding up. Hover the pill to see which. Holding up a Done ticket does
+not count, and a ticket can be both blocked and blocking.
+Blocked cards get a red dashed edge, a hatched background and a `🚧 Blocked` pill, sort below the unblocked
+cards in an active column but first in Backlog and To Do (so they never hide behind "Show more"), and the
+summary bar counts them. Cards in Backlog or To Do show the blocker line instead of
+a next step.
 A label shaped `worker-<machine-name>` marks the machine a ticket is assigned to (see the `worker`
 skill). The card shows just the machine name as a pill, never the label itself. More than one worker
 label on a ticket gets an info flag.
