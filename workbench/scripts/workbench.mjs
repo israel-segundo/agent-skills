@@ -130,6 +130,10 @@ function deriveRow(t, facts, now) {
     const then = next.text.charAt(0).toLowerCase() + next.text.slice(1);
     next = { kind: 'waiting', text: `${blockedText}. Then: ${then}` };
   }
+  // Merge-queue kick-outs of the active PR (the first PR that is not merged), from the GitHub timeline.
+  const activePr = cur?.pr?.state === 'OPEN' ? cur.pr : null;
+  const queueKicks = activePr?.queueKicks?.total ?? 0;
+  const queueKickReasons = activePr?.queueKicks?.reasons ?? {};
   const flags = [];
   if (workers.length > 1) flags.push({ level: 'info', text: `Assigned to several machines: ${workers.join(', ')}.` });
   if (inCodeReview && total > 0 && !codeReviewOk) flags.push({ level: 'warn', text: 'Jira says Code Review, but the last PR is not up for review. Should be In Progress.' });
@@ -165,6 +169,9 @@ function deriveRow(t, facts, now) {
     points: t.points ?? null,
     updated: t.updated ?? '',
     workers,
+    queueKicks,
+    queueKickReasons,
+    queueKickPr: activePr?.number ?? null,
     blockers,
     blockedText,
     blocking,
@@ -250,6 +257,8 @@ a.seg:hover{outline:1px solid var(--fg)}
 .pill-blocked .ico{font-family:system-ui,"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;margin-right:3px}
 .blk{font:500 12px var(--mono);color:var(--act);overflow-wrap:anywhere}
 .summary li.blk-chip{border-color:var(--act);color:var(--act)}.summary li.blk-chip b{color:var(--act)}
+.pill-sick{font:600 11px var(--mono);color:var(--act);background:var(--act-bg);border:1px solid var(--act);border-radius:999px;padding:0 7px;font-variant-numeric:tabular-nums}
+.pill-sick .ico{font-family:system-ui,"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;margin-right:3px}
 .more{background:var(--panel);border:1px dashed var(--ink-soft);border-radius:2px;color:var(--ink);font:500 12px var(--mono);padding:7px;cursor:pointer}
 .more:hover{border-color:var(--ink)}
 .empty{color:var(--muted);font:12px var(--mono);padding:6px 4px}
@@ -313,6 +322,7 @@ function card(r){
  var k;if(r.url){k=el('a','key',r.key);k.href=r.url;k.target='_blank';k.rel='noopener'}else{k=el('span','key',r.key)}top.appendChild(k);
  var ch=el('div','chips');
  if(blocked){var bp=el('span','pill-blocked');bp.appendChild(el('span','ico','\uD83D\uDEA7'));bp.appendChild(document.createTextNode('Blocked'));bp.title=r.blockedText;ch.appendChild(bp)}
+ if((r.queueKicks||0)>0){var sp=el('span','pill-sick');sp.appendChild(el('span','ico','\uD83E\uDD12'));sp.appendChild(document.createTextNode(String(r.queueKicks)));var rs=Object.keys(r.queueKickReasons||{}).map(function(k){return k+' x'+r.queueKickReasons[k]}).join(', ');sp.title='Kicked out of the merge queue '+r.queueKicks+' time'+(r.queueKicks===1?'':'s')+' (PR #'+r.queueKickPr+')'+(rs?': '+rs:'');ch.appendChild(sp)}
  if((r.blocking||[]).length){var fp=el('span','pill-fire');fp.appendChild(el('span','ico','\uD83D\uDD25'));fp.appendChild(document.createTextNode(String(r.blocking.length)));fp.title='Blocking '+r.blocking.map(function(b){return b.key+(b.status?' ('+b.status+')':'')}).join(', ');ch.appendChild(fp)}
  (r.workers||[]).forEach(function(w){var m=el('span','machine');var ic=el('span','ico','\uD83D\uDCBB');m.appendChild(ic);m.appendChild(document.createTextNode(w));m.title='Assigned to machine '+w;ch.appendChild(m)});
  if(r.points!=null)ch.appendChild(el('span',null,r.points+' pts'));

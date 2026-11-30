@@ -94,6 +94,14 @@ prs_for() {
                 cancelled: [.statusCheckRollup[]|select(.conclusion=="CANCELLED")]|length
               }}' 2>/dev/null || echo '{}')"
       fi
+      if [[ "$state" == "OPEN" ]]; then
+        # Merge-queue kick-outs: automatic removals that did not end in a merge (e.g. failed_checks). Manual dequeues are counted separately and not as kick-outs.
+        local owner="${repo%%/*}" name="${repo#*/}" kicks
+        kicks="$(gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],first:100){nodes{... on RemovedFromMergeQueueEvent{reason}}}}}}' \
+          -F o="$owner" -F r="$name" -F n="$n" \
+          --jq '[.data.repository.pullRequest.timelineItems.nodes[] | select(.reason != "merged")] | {total: ([.[] | select(.reason != "manual")] | length), reasons: (group_by(.reason) | map({key: .[0].reason, value: length}) | from_entries)}' 2>/dev/null || echo '{"total":0,"reasons":{}}')"
+        extra="$(jq -c --argjson k "$kicks" '. + {queueKicks: $k}' <<<"$extra")"
+      fi
       jq -c --arg repo "$repo" --argjson rel "$rel" --argjson extra "$extra" \
         '{repo:$repo, number, title, state, isDraft, mergedAt, url, release:$rel} + $extra' <<<"$pr"
     done

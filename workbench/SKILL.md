@@ -122,6 +122,10 @@ The Backlog column shows six cards and a "Show more" button.
 The page is a light blueprint: graph-paper background, blue drafting lines, monospace lettering, dimension-line
 column headers and a drawing title block. A tools emoji heads the page and each machine pill carries a laptop
 emoji. The `<title>` stays plain `My Workbench` (no emoji) because machines find the page by that exact title.
+A ticket whose active PR (the first PR not merged) has been kicked out of the merge queue gets a `🤒 N` pill,
+where `N` counts automatic removals from the queue that did not end in a merge (GitHub's
+`RemovedFromMergeQueueEvent` with a reason other than `merged` or `manual`, usually `failed_checks`). Manual
+dequeues are not counted. Hover for the PR number and every reason, manual ones included.
 A ticket that holds up other tickets (a "blocks" link to a ticket that is not Done) gets a `🔥 N` pill, where
 `N` is how many unfinished tickets it is holding up. Hover the pill to see which. Holding up a Done ticket does
 not count, and a ticket can be both blocked and blocking.
