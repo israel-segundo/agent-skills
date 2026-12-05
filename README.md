@@ -64,7 +64,7 @@ What that means in practice, and what every skill here sticks to:
 | Pre-groom → plan → implement → review → PR | `pre-groom` → `create-plan` → `execute-plan` → `pr-review-fix` → `create-pr` → `request-pr-review` |
 | Plan → implement → review → PR | `create-plan` → `proof-plan` → `execute-plan` → `pr-review-fix` → `create-pr` → `request-pr-review` |
 | Plan → implement → hand off unattended | `create-plan` → `execute-plan` → `pr-launch` → `pr-shepherd` (each review round) |
-| Ticket → merged, fully agentic | `pre-groom` → `create-plan` → *you approve the plan* → `execute-plan --unattended` (worktree, ticket In Progress) → `pr-launch` (ticket In Review) → `pr-runner` on a timer: `pr-shepherd` per review round, `pr-queue-for-merge` once approved (merge, plan `MERGED`, ticket comment, cleanup) → next slice → … → ticket Testing while hosted checks remain, else Done |
+| Ticket → merged, fully agentic | `pre-groom` → `create-plan` → *you approve the plan* → `execute-plan --unattended` (worktree, ticket In Progress) → `pr-launch` (ticket stays In Progress while slices remain; In Review on the last slice) → `pr-runner` on a timer: `pr-shepherd` per review round, `pr-queue-for-merge` once approved (merge, plan `MERGED`, ticket comment, cleanup) → next slice → … → ticket Testing while hosted checks remain, else Done |
 | Re-check an aged plan against main before implementing | `proof-plan` (review → fix rounds on the plan; no code edits) |
 | Local review converge (fix-all) | `pr-review-fix` until DONE — one commit, no push |
 | Unattended / CI review | `pr-code-review-batch` (writes `findings.md` + HTML; no posts) |

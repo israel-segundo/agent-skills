@@ -5,7 +5,9 @@ description: >-
   reviewers pinged, ticket updated", unattended. Runs review rounds and fixes every finding,
   runs the repo's unit and end-to-end sanity suites locally, pushes, opens a ready-for-review
   PR whose body is de-slopped and carries Before/After diagrams, drives the checks to green,
-  requests review on GitHub and Slack, and posts a development update on the ticket. Chains
+  requests review on GitHub and Slack, and posts a development update on the ticket. The
+  ticket stays In Progress while the plan still has a slice to implement, and moves to in
+  review only when this was the last one. Chains
   pr-review-fix, create-pr, deslopify, pr-checks-green, request-pr-review and
   jira-update-issue, and replaces their confirmation prompts with one standing
   authorization. Stops to ask only on a blocker it cannot fix. Files no tickets. Ends with a
@@ -13,7 +15,7 @@ description: >-
   execute-plan finishes a slice.
 license: Unlicense
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   portability: >-
     Written to the Agent Skills open standard. Body uses shell (git/gh/jq) rather than
     host-specific tools. Depends on the sibling skills pr-review-fix, create-pr, deslopify,
@@ -61,13 +63,15 @@ user-level "confirm before pushing" rule ask for. It covers:
 - creating **one** PR for this branch, **ready for review** (not draft)
 - setting reviewers on that PR
 - one Slack review request in the configured channel, with no preview step
-- one comment on the branch's ticket, and one status move to in review, with no preview step
+- one comment on the branch's ticket, with no preview step
+- one status move to in review, with no preview step, only when Step 8 finds nothing left
+  to implement
 - starting and stopping local services the sanity suites need, per the repo's docs
 
-It does **not** cover: filing tickets (never, in any form), editing the ticket, or moving it
-anywhere but forward to in review. Done is not a status this skill sets. Slices still to
-implement, or validations and backfill scripts still to run in a hosted environment, do not
-change that. Also out of scope: merging, approving, closing, draft flips, force pushes of any kind, `--no-verify`,
+It does **not** cover: filing tickets (never, in any form), editing the ticket, moving the
+ticket while a slice is still to implement, or moving it anywhere but forward to in review.
+Done is not a status this skill sets. Validations and backfill scripts still to run in a
+hosted environment do not move the ticket. Also out of scope: merging, approving, closing, draft flips, force pushes of any kind, `--no-verify`,
 disabling hooks or tests, killing processes this run didn't start, seeding anything remote,
 or `git reset --hard` / dropping a stash.
 
@@ -315,19 +319,29 @@ the report and say that **pr-shepherd** handles them. This keeps one skill per r
 
 ▸ **Stage 8.**
 
+**Slices left.** From the plan Step 4 found, list every other slice still to implement.
+Read the PR-map status column, or the `### PR N: … -- **STATUS**` headings when the plan
+has no PR map. A slice is still to implement when that status is `PENDING` or
+`IN PROGRESS`. Skip the slice this run just shipped. `DEFERRED`, `IN REVIEW`, `COMPLETED`
+and `MERGED` are not still to implement. No plan → the list is empty. An ambiguous plan,
+or a status you can't read → the list is unknown.
+
 Run **jira-update-issue** with these overrides:
 
 - **Its Step 8 (show and wait):** skipped; post directly. Still one comment, never a
   transition, never a description edit.
 - **Content:** its three sections, written from what this run produced: what the branch
   does (from the PR body), how it was checked (`$RUN/review.md`, `$RUN/sanity.md`, CI
-  green), and what happens next (in review, with the PR link and reviewers).
+  green), and what happens next. This PR is in review (link and reviewers). When the list
+  is non-empty, name those slices and say the ticket stays In Progress.
 - No ticket key, ticket not found, or no Jira transport → its degrade path: print the
   comment and the command, note it. Not a blocker.
 
-Then run **jira-transition** `--to in_review --if-category new,indeterminate` (this run
-authorizes it). A NOOP or a missing transport is fine; note it. This step's only status
-move is in review.
+**Status.** The comment above is the only write when slices remain.
+
+- **List empty** → run **jira-transition** `--to in_review --if-category new,indeterminate`
+  (this run authorizes it). A NOOP or a missing transport is fine; note it.
+- **List non-empty or unknown** → the ticket stays In Progress. Do not run jira-transition.
 
 ## Step 9: Report and release
 
@@ -338,8 +352,9 @@ A few plain lines:
 - CI result and fix attempts (or "no CI on this repo")
 - diagrams included, or why not
 - plan updated (path) or skipped (why)
-- reviewers set, Slack link, ticket comment link (or "printed, not posted" and why), ticket
-  status move
+- reviewers set, Slack link, ticket comment link (or "printed, not posted" and why), and
+  whether the ticket moved to in review or stayed In Progress (name the slices still to
+  implement)
 - early bot comments, if any, left for pr-shepherd
 
 Make sure the checklist matches: on DONE every stage is `completed`; on BLOCKED exactly one
