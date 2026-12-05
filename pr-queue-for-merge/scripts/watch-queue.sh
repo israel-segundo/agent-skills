@@ -7,9 +7,16 @@
 # many minutes before the queue marks the entry unmergeable, because the queue waits for the
 # aggregate check to finish.
 #
+# The first poll is immediate. The wait before the next one starts at --interval (30s) and
+# doubles until --max-interval (4 min). A follow-up call should pass the snapshot's
+# nextInterval as --interval, or the wait starts over. A rate-limit response waits
+# --rate-wait (5 min) instead of counting toward the three-failure exit. When that wait does
+# not fit in --max-wait, the snapshot's retryAfter says how long to sleep before calling again.
+#
 # Requires: gh (authenticated), jq
 # Usage:   scripts/watch-queue.sh [<pr-number> | <pr-url>] [--repo owner/name]
-#                                 [--max-wait 540] [--interval 30] [--hung-after 40]
+#                                 [--max-wait 540] [--interval 30] [--max-interval 240]
+#                                 [--rate-wait 300] [--hung-after 40]
 #   No PR argument: the current branch's PR.
 #   --hung-after  minutes a check may stay in progress before it counts as hung
 #
@@ -31,22 +38,26 @@ need() { command -v "$1" >/dev/null 2>&1 || { echo "error: '$1' is required" >&2
 need gh
 need jq
 
-PR_ARG=""; REPO_ARG=""; MAX_WAIT=540; INTERVAL=30; HUNG_AFTER=40
+PR_ARG=""; REPO_ARG=""; MAX_WAIT=540; INTERVAL=30; MAX_INTERVAL=240; RATE_WAIT=300; HUNG_AFTER=40
 while [ $# -gt 0 ]; do
   case "$1" in
-    --repo)       shift; REPO_ARG="${1:-}" ;;
-    --max-wait)   shift; MAX_WAIT="${1:-}" ;;
-    --interval)   shift; INTERVAL="${1:-}" ;;
-    --hung-after) shift; HUNG_AFTER="${1:-}" ;;
-    -h|--help)    sed -n '2,30p' "$0"; exit 0 ;;
+    --repo)         shift; REPO_ARG="${1:-}" ;;
+    --max-wait)     shift; MAX_WAIT="${1:-}" ;;
+    --interval)     shift; INTERVAL="${1:-}" ;;
+    --max-interval) shift; MAX_INTERVAL="${1:-}" ;;
+    --rate-wait)    shift; RATE_WAIT="${1:-}" ;;
+    --hung-after)   shift; HUNG_AFTER="${1:-}" ;;
+    -h|--help)    sed -n '2,34p' "$0"; exit 0 ;;
     -*)           echo "unknown arg: $1" >&2; exit 2 ;;
     *)            [ -z "$PR_ARG" ] || { echo "only one PR argument" >&2; exit 2; }; PR_ARG="$1" ;;
   esac
   shift
 done
-for v in "$MAX_WAIT" "$INTERVAL" "$HUNG_AFTER"; do
+for v in "$MAX_WAIT" "$INTERVAL" "$MAX_INTERVAL" "$RATE_WAIT" "$HUNG_AFTER"; do
   [[ "$v" =~ ^[0-9]+$ ]] || { echo "numeric options only: $v" >&2; exit 2; }
 done
+[ "$MAX_INTERVAL" -gt 0 ] || { echo "--max-interval must be at least 1" >&2; exit 2; }
+[ "$INTERVAL" -le "$MAX_INTERVAL" ] || INTERVAL=$MAX_INTERVAL
 
 URL_RE='^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+)'
 if [[ "$PR_ARG" =~ $URL_RE ]]; then
@@ -140,15 +151,38 @@ START=$(date +%s)
 PREV=""
 ERRORS=0
 SUMMARY='{}'
+WAIT=$INTERVAL
+ERR=$(mktemp)
+trap 'rm -f "$ERR"' EXIT
+
+# The wait the caller should pass back as --interval. retryAfter is seconds to sleep first
+# when a rate-limit wait did not fit in this call.
+emit() {
+  jq --argjson next "$WAIT" --argjson retry "${1:-0}" '. + {nextInterval: $next, retryAfter: $retry}' <<<"$SUMMARY"
+}
+grow() {
+  if [ $((WAIT * 2)) -lt "$MAX_INTERVAL" ]; then WAIT=$((WAIT * 2)); else WAIT=$MAX_INTERVAL; fi
+}
 
 while :; do
-  if SNAP=$(snapshot 2>/dev/null) && [ -n "$SNAP" ] && [ "$(jq -r .pr <<<"$SNAP")" != null ]; then
+  if SNAP=$(snapshot 2>"$ERR") && [ -n "$SNAP" ] && [ "$(jq -r .pr <<<"$SNAP")" != null ]; then
     SUMMARY="$SNAP"; ERRORS=0
+  elif grep -qiE 'rate limit' "$ERR"; then
+    echo "$(date -u +%H:%M:%SZ) #$NUMBER rate limited; next poll in ${RATE_WAIT}s" >&2
+    ELAPSED=$(( $(date +%s) - START ))
+    if [ "$MAX_WAIT" -eq 0 ] || [ $((MAX_WAIT - ELAPSED)) -lt "$RATE_WAIT" ]; then
+      WAIT=$MAX_INTERVAL
+      [ "$MAX_WAIT" -eq 0 ] && { emit 0; exit 2; }
+      emit "$RATE_WAIT"; exit 8
+    fi
+    sleep "$RATE_WAIT"
+    WAIT=$MAX_INTERVAL
+    continue
   else
     ERRORS=$((ERRORS + 1))
     echo "$(date -u +%H:%M:%SZ) could not read the PR (attempt $ERRORS/3)" >&2
-    if [ "$ERRORS" -ge 3 ]; then echo "$SUMMARY"; exit 2; fi
-    sleep "$INTERVAL"; continue
+    if [ "$ERRORS" -ge 3 ]; then emit 0; exit 2; fi
+    sleep "$WAIT"; grow; continue
   fi
 
   LINE=$(jq -r '"\(.state) queue=\(.entryState // "none") pos=\(.position // "-") checks: \(.passed) passed, \(.pending) running, \(.failed | length) failed, \(.hung | length) hung"' <<<"$SUMMARY")
@@ -160,13 +194,14 @@ while :; do
   fi
 
   STATE=$(jq -r .state <<<"$SUMMARY")
-  if [ "$STATE" = MERGED ]; then echo "$SUMMARY"; exit 0; fi
-  if [ "$STATE" = CLOSED ]; then echo "$SUMMARY"; exit 7; fi
-  if [ "$(jq '.failed | length' <<<"$SUMMARY")" -gt 0 ]; then echo "$SUMMARY"; exit 1; fi
-  if [ "$(jq '.hung | length' <<<"$SUMMARY")" -gt 0 ]; then echo "$SUMMARY"; exit 5; fi
-  if [ "$(jq -r .inQueue <<<"$SUMMARY")" != true ]; then echo "$SUMMARY"; exit 6; fi
+  if [ "$STATE" = MERGED ]; then emit 0; exit 0; fi
+  if [ "$STATE" = CLOSED ]; then emit 0; exit 7; fi
+  if [ "$(jq '.failed | length' <<<"$SUMMARY")" -gt 0 ]; then emit 0; exit 1; fi
+  if [ "$(jq '.hung | length' <<<"$SUMMARY")" -gt 0 ]; then emit 0; exit 5; fi
+  if [ "$(jq -r .inQueue <<<"$SUMMARY")" != true ]; then emit 0; exit 6; fi
 
   ELAPSED=$(( $(date +%s) - START ))
-  if [ $(( ELAPSED + INTERVAL )) -gt "$MAX_WAIT" ]; then echo "$SUMMARY"; exit 8; fi
-  sleep "$INTERVAL"
+  if [ $(( ELAPSED + WAIT )) -gt "$MAX_WAIT" ]; then emit 0; exit 8; fi
+  sleep "$WAIT"
+  grow
 done

@@ -3,13 +3,15 @@ name: pr-queue-for-merge
 description: >-
   Take your own approved PR all the way to merged and closed out, unattended. Puts it in the
   base branch's merge queue (or merges it the repo's way when there is no queue), then watches
-  the queue entry and every check on the merge-group commit every 30 seconds. When a check
+  the queue entry and every check on the merge-group commit, waiting 30s and doubling
+  up to 4 min between polls. When a check
   fails or hangs it takes the PR out of the queue, reads the failure, and re-queues only what
   the evidence proves flaky (an infrastructure failure, or a test the diff can't reach that
   passed on an equivalent tree); anything else stops with links. Once merged it marks the
-  slice MERGED in a plan outside the repo. On the last slice it moves the ticket to Testing
-  when post-merge checks or backfills are still pending, listing each one with its timing
-  and environments, and to Done otherwise. Then it removes the branch and worktree. Takes a PR number or URL, or the current branch's PR. Ends
+  slice MERGED in a plan outside the repo, comments on the Jira ticket with what is still
+  left, and moves the ticket only when nothing is left to implement: Testing while hosted
+  validations or backfills remain, Done only when nothing is left. Then it removes the
+  branch and worktree. Takes a PR number or URL, or the current branch's PR. Ends
   with NEXT and RESULT lines. Use when an approved PR should merge without you watching it.
 license: Unlicense
 metadata:
@@ -42,7 +44,8 @@ stop → plan → ticket → cleanup → report.
 **Watch the jobs, not just the queue entry.** A merge-group job can fail ten minutes before
 the queue marks the entry unmergeable, because the queue waits for the aggregate check. A
 lost runner can keep the entry at "awaiting checks" long after every timeout has passed.
-`scripts/watch-queue.sh` reads both every 30 seconds.
+`scripts/watch-queue.sh` reads both. The first poll is immediate; the wait then doubles
+from 30s up to 4 min, and a rate-limit response waits 5 min instead of polling again.
 
 **Prove flaky; assume real.** A re-queue costs everyone behind you a full cycle. Re-queue only
 what [`references/diagnose.md`](references/diagnose.md) proves flaky; everything else stops.
@@ -55,14 +58,17 @@ what [`references/diagnose.md`](references/diagnose.md) proves flaky; everything
   times; with no merge queue, merging it with the repo's own method
 - removing this PR from the queue when one of its merge-group checks failed or hung, and
   cancelling a workflow run that belongs only to this PR's merge group when it hangs
-- after the merge: editing the branch's plan when it lives outside the repo; on the last
-  slice only, one Jira transition with one comment: to Testing when post-merge checks,
-  backfills or deploy steps are still pending, otherwise to Done; and deleting the PR's
+- after the merge: editing the branch's plan when it lives outside the repo; one Jira
+  comment (this PR merged, and what is still left); one Jira transition only when nothing
+  is left to implement — to Testing while validations, backfills or scripts still have to
+  run in a hosted environment, to Done only when nothing is left; and deleting the PR's
   local branch and worktree
 
 It does **not** cover: `--admin` or any bypass of required reviews or checks, touching another
 PR's queue entry or runs, pushing or editing code, force anything, editing an in-repo plan
-(its PR already carried the update), filing tickets, or moving a ticket backwards.
+(its PR already carried the update), filing tickets, moving a ticket backwards, or moving a
+ticket to Done while a slice or open PR remains, or while a validation, backfill or script
+still has to run in a hosted environment.
 
 ### Arguments
 
@@ -160,21 +166,36 @@ auto-delete head branches (`gh repo view --json deleteBranchOnMerge`).
 Queue mode: say where it sits (`#<n> queued at position <p>`). Direct mode: go to Step 3 and
 treat any state but `MERGED` after a minute as the refusal it is.
 
-## Step 3: Watch (every 30 seconds)
+## Step 3: Watch
 
 ```sh
-"$SKILL_DIR/scripts/watch-queue.sh" "$PR" --repo "$NWO" --hung-after "${HUNG_AFTER:-40}" \
-  > "$RUN/snapshot.json" 2>> "$RUN/events.log"
+DEADLINE=$(( $(date +%s) + ${TIMEOUT:-110} * 60 ))
+INTERVAL=30
+while :; do
+  code=0
+  "$SKILL_DIR/scripts/watch-queue.sh" "$PR" --repo "$NWO" \
+    --hung-after "${HUNG_AFTER:-40}" --interval "$INTERVAL" \
+    > "$RUN/snapshot.json" 2>> "$RUN/events.log" || code=$?
+  [ "$code" -ne 8 ] && break
+  [ "$(date +%s)" -ge "$DEADLINE" ] && break    # still queued: BLOCKED, name the position
+  INTERVAL=$(jq -r '.nextInterval // 30' "$RUN/snapshot.json")
+  AFTER=$(jq -r '.retryAfter // 0' "$RUN/snapshot.json")
+  [ "$AFTER" -gt 0 ] && sleep "$AFTER"    # rate limit: the script could not finish this wait
+done
 ```
 
-Each call returns within `--max-wait` (default 540 s). Call it again while it exits `8`, until
+The script polls once, then waits 30s, 60s, 120s, and 4 min from then on. Pass the snapshot's
+`nextInterval` back in as `--interval`, or the next call starts the wait over at 30s. Sleep
+`retryAfter` before that call when it is set: GitHub refused the poll and the wait did not
+fit in this invocation. Do not poll `gh` yourself beside the script.
+
+Each call returns within `--max-wait` (default 540 s). Keep calling while it exits `8`, until
 `--timeout` minutes have passed in total (then `RESULT: BLOCKED (still queued after <n> min;
 position <p>)`).
 
 - **A host with a background monitor** (Claude Code's Monitor, a tmux pane): run the script
   under it with `2>&1` and a long `--max-wait`, so each queue or check change arrives as an
-  event when it happens. Never poll less often than every 30 seconds, and never only the
-  queue entry.
+  event when it happens. The script spaces its own polls. Never watch only the queue entry.
 - Relay each event as one short line. Don't narrate silence.
 
 | Exit | Meaning | Do |
@@ -185,7 +206,7 @@ position <p>)`).
 | `6` | open, not queued, no failed check seen | read why (`gh pr view <n> --repo <o/r> --json timelineItems`, or the PR page): a removal with a reason you can act on → Step 5; a person dequeued it → `NOOP (dequeued by <who>)` |
 | `7` | closed | `NOOP (closed)` |
 | `8` | still waiting | call again |
-| `2` | usage error, or GitHub unreadable three polls running | retry once after a minute; again → `BLOCKED (cannot read the PR)` |
+| `2` | usage error, or GitHub unreadable three polls running | a rate-limit line in the log → wait 5 min, then once more. Anything else → retry once after a minute. Again → `BLOCKED (cannot read the PR)` |
 
 ## Step 4: Take it out of the queue
 
@@ -235,11 +256,12 @@ It reads a finished job's log even while the rest of the run is still going. The
 ## Steps 6–8: Plan, ticket, cleanup
 
 Follow [`references/closeout.md`](references/closeout.md): mark the slice `MERGED` in a plan
-outside the repo and compute `NEXT`; only when this was the last slice, move the ticket to
-Testing (with a comment listing each pending check or backfill, when it runs and in which
-environments) if the plan or the merged PRs still list post-merge work, otherwise to Done;
-then delete the local branch and worktree (skipped with `--no-cleanup`, or when they
-have uncommitted changes). Each of these is skipped, with the reason, when it doesn't apply.
+outside the repo and compute `NEXT`; comment on the ticket that this PR merged and what is
+still left (further slices, or validations and scripts in a hosted environment); move the
+ticket only when nothing is left to implement — to Testing while that hosted work is
+pending, to Done only when nothing is left; then delete the local branch and worktree
+(skipped with `--no-cleanup`, or when they have uncommitted changes). Each of these is
+skipped, with the reason, when it doesn't apply.
 
 ## Step 9: Report and release
 
@@ -249,7 +271,8 @@ A few plain lines:
   where it stopped
 - each attempt: what failed, the verdict, the evidence (links), whether it was re-queued, and
   anything done to the queue or runs (dequeues, cancelled runs)
-- plan change (path) or why skipped; ticket transition; cleanup
+- plan change (path) or why skipped; the ticket comment (posted or printed); the ticket
+  transition, or why there was none; cleanup
 
 Remove the lock. **The last two lines are always:**
 
@@ -267,5 +290,9 @@ RESULT: DONE | NOOP (<why>) | BLOCKED (<what failed and what you need>)
 - **Dequeue first, then think.** A failing or hung entry blocks everyone behind it.
 - **Prove flaky; assume real.** Twice in a row is a pattern, not a flake.
 - **Merged means GitHub says MERGED.** Never close out a merge that hasn't happened.
+- **Done means nothing left.** Every merge gets a ticket comment. Done is only for a ticket
+  with no slice left to implement and no validation, backfill or script left to run in a
+  hosted environment. Hosted work still pending goes to Testing, and only once the code is
+  all merged.
 - **Only this PR.** Never touch another PR's entry or runs.
 - **The last line is the contract.**

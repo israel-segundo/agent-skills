@@ -28,39 +28,64 @@ the default branch's new head (`git fetch`, then `git show <remote>/<base>:<path
 
 ## Step 7: Ticket
 
-Only when `LAST_SLICE=1`, or when there's no plan and the ticket has no other open PR
-(`gh pr list --repo "$NWO" --search "<KEY> in:title,body" --state open`):
+Runs on every merged PR, including a slice that is not the last. Resolve the ticket key the
+way jira-transition Step 1 does. No key → skip and say so.
 
-1. **Collect the work still pending after the merge.** Read both sources:
-   - **the plan:** every unchecked item (`- [ ]`, or one marked `PENDING`) under an
-     after-merge, post-merge, post-deploy, rollout or backfill heading, such as
+1. **Collect what is still left.** Two lists, taken from the sources. Never invent an item.
+   When a source doesn't say when, where, the command, or how to tell it's done, write
+   "not stated".
+
+   **Still to implement:**
+   - plan rows, or `### PR N` headings, that are not `MERGED` and not `DEFERRED`
+     (`PENDING`, `IN PROGRESS`, `IN REVIEW`, `COMPLETED`);
+   - other open PRs for this ticket
+     (`gh pr list --repo "$NWO" --search "<KEY> in:title,body" --state open`).
+
+   **Still to run in a hosted environment** (staging, production, or any named host; not
+   this machine):
+   - every unchecked item (`- [ ]`, or one marked `PENDING`) under an after-merge,
+     post-merge, post-deploy, rollout or backfill heading in the plan, such as
      `### After merge`;
-   - **the merged PRs' bodies:** every bullet under a `Deployment & Rollout` or
-     `Pre/Post-Deployment Actions` section, across all of this ticket's merged PRs
+   - every bullet under a `Deployment & Rollout` or `Pre/Post-Deployment Actions` section
+     in this ticket's merged PR bodies
      (`gh pr list --repo "$NWO" --search "<KEY> in:title,body" --state merged --json number,body`).
      Keep only the ones nobody has recorded as done.
 
-   For each item, note **when** it runs (pre-deploy, post-deploy, or ongoing, such as a
-   week of alert watching), **which environments** it covers, the exact command, and how
-   to tell it's done. Take these from the source; never invent them. When the source
-   doesn't say, write "not stated" rather than guess.
-2. **Pick the target status:**
-   - **Anything pending** (manual checks, re-mints, backfills, migrations, alert watching)
-     → `--to testing`. The ticket isn't done until those run.
-   - **Nothing pending** → `--to done`.
-3. **Write the comment to a file**, in the markdown or wiki markup the transport takes:
-   - one line on what merged (PR link, one clause);
-   - for `testing`, a table of the pending items (task, when, environment, done when),
-     and a line saying nothing is needed before deploy when that's true;
-   - for `done`, one line saying the ticket is done.
-4. Run **jira-transition** with `--to <testing|done> --if-category new,indeterminate
-   --comment-file <file>`; this run authorizes it. When the project's config has no
-   `testing` mapping, the literal name `testing` still matches a "Testing" transition,
-   because the match ignores case. A NOOP (for example the workflow has no Testing status,
-   or the ticket is already past it) or a missing Jira transport is fine; note it. Never
-   fall back from `testing` to `done`.
+   For each hosted item, note **when** it runs (pre-deploy, post-deploy, or ongoing, such
+   as a week of alert watching), **which environments**, the exact command, and how to
+   tell it's done.
 
-Otherwise skip: other slices are still coming.
+2. **Write the comment to a file**, in the markup the transport takes (markdown for a host
+   integration or acli; wiki markup for the jira CLI — `*` bullets, no `#` headings):
+   - one line: this PR merged (link, one clause on what it shipped);
+   - **Still to implement:** each remaining slice or open PR, one line (which one, what it
+     is). None → "No further PRs to implement."
+   - **Still to run in a hosted environment:** each validation, backfill or script, with
+     when, environment, command, and done-when. None → "No hosted validations or scripts
+     left."
+   - both lists empty → one more line: the ticket is done.
+
+3. **Move the ticket only when nothing is left to implement** (no remaining slice, no other
+   open PR): `LAST_SLICE=1` and no other open PR, or no plan and no other open PR.
+   - **Hosted work still pending** → **jira-transition** `--to testing --if-category
+     new,indeterminate --comment-file <file>`. The ticket stays out of Done until those
+     run. When the project's config has no `testing` mapping, the literal name `testing`
+     still matches a "Testing" transition, because the match ignores case. Never fall back
+     from `testing` to `done`.
+   - **Both lists empty** → `--to done` with the same comment file.
+   - **A slice or an open PR remains** → do not transition.
+
+   Done is only the "both lists empty" case above. If you can't tell whether something is
+   still pending, leave the status where it is.
+
+4. **Make sure the comment lands once.** This run authorizes it. jira-transition posts
+   `--comment-file` only after a transition that actually runs, so a skipped transition or
+   a NOOP (no Testing status, already in Testing, already closed) has not posted it: post
+   the file through the transport jira-transition Step 5 uses for comments
+   (`jira issue comment add "$KEY" --template <file> --no-input`, acli
+   `workitem comment --body-file`, or the host integration). A transition that already
+   posted the comment does not get a second one. No transport → print the comment and the
+   command. Not a blocker. A transition NOOP or BLOCKED is noted; the merge stands.
 
 ## Step 8: Cleanup
 

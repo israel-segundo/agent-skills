@@ -64,8 +64,10 @@ user-level "confirm before pushing" rule ask for. It covers:
 - one comment on the branch's ticket, and one status move to in review, with no preview step
 - starting and stopping local services the sanity suites need, per the repo's docs
 
-It does **not** cover: filing tickets (never, in any form), editing the ticket or moving it
-anywhere but forward to in review, merging, approving, closing, draft flips, force pushes of any kind, `--no-verify`,
+It does **not** cover: filing tickets (never, in any form), editing the ticket, or moving it
+anywhere but forward to in review. Done is not a status this skill sets. Slices still to
+implement, or validations and backfill scripts still to run in a hosted environment, do not
+change that. Also out of scope: merging, approving, closing, draft flips, force pushes of any kind, `--no-verify`,
 disabling hooks or tests, killing processes this run didn't start, seeding anything remote,
 or `git reset --hard` / dropping a stash.
 
@@ -324,7 +326,8 @@ Run **jira-update-issue** with these overrides:
   comment and the command, note it. Not a blocker.
 
 Then run **jira-transition** `--to in_review --if-category new,indeterminate` (this run
-authorizes it). A NOOP or a missing transport is fine; note it.
+authorizes it). A NOOP or a missing transport is fine; note it. This step's only status
+move is in review.
 
 ## Step 9: Report and release
 
