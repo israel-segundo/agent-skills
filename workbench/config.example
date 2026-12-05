@@ -19,3 +19,7 @@ WORKBENCH_PLANS_DIR="$HOME/path/to/plans"
 
 # Optional: GitHub deployment environment that means "live in production".
 WORKBENCH_PROD_ENV=production
+
+# Optional: comma-separated Jira statuses that mean "code merged, only validation left".
+# A ticket in one of them no longer blocks the tickets that depend on it. Default: Testing.
+WORKBENCH_CODE_DONE_STATUSES=Testing

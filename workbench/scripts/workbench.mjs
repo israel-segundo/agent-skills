@@ -23,6 +23,12 @@ import { homedir } from 'node:os';
   }
 })();
 const JIRA_BASE = (process.env.WORKBENCH_JIRA_BASE ?? '').trim();
+// Jira statuses that mean "the code is merged, only validation is left" (default: Testing). A ticket in one
+// of them no longer blocks the tickets that depend on it: what they wait for is already on the main branch.
+const CODE_DONE = new Set(
+  (process.env.WORKBENCH_CODE_DONE_STATUSES ?? 'Testing').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+);
+const isFinished = (statusCategory, status) => statusCategory === 'done' || CODE_DONE.has(String(status ?? '').trim().toLowerCase());
 
 const DAY = 86400000;
 // The reverse wording: this ticket holds another one up ("blocks", "has to be done before", ...).
@@ -115,12 +121,14 @@ function deriveRow(t, facts, now) {
   const inCodeReview = /code review|in review/i.test(t.status);
   // Machine assignment: Jira labels shaped worker-<machine-name>. Show just the machine name.
   const workers = (t.labels ?? []).filter((l) => /^worker-./i.test(l)).map((l) => l.replace(/^worker-/i, ''));
-  // Blocked: depends on a ticket that is not done yet. A finished dependency no longer blocks.
+  // Blocked: depends on a ticket that is not finished yet. A dependency that is Done, or whose code is merged
+  // (a WORKBENCH_CODE_DONE_STATUSES status such as Testing), no longer blocks.
   const blockers = (t.links ?? [])
-    .filter((l) => DEPENDS_ON.test(l.relation ?? '') && l.statusCategory !== 'done')
+    .filter((l) => DEPENDS_ON.test(l.relation ?? '') && !isFinished(l.statusCategory, l.status))
     .map((l) => ({ key: l.key, relation: l.relation, status: l.status ?? '', summary: l.summary ?? '' }));
-  // Blocking: holds up tickets that are not done yet. Holding up a finished ticket means nothing.
-  const blocking = (t.links ?? [])
+  // Blocking: holds up tickets that are not done yet. Holding up a finished ticket means nothing, and a ticket
+  // whose own code is merged (a code-done status) holds nothing up any more.
+  const blocking = (isFinished(t.statusCategory, t.status) ? [] : (t.links ?? []))
     .filter((l) => HOLDS_UP.test(l.relation ?? '') && l.statusCategory !== 'done')
     .map((l) => ({ key: l.key, status: l.status ?? '', summary: l.summary ?? '' }));
   const blockedText = blockers.length
@@ -162,6 +170,7 @@ function deriveRow(t, facts, now) {
     key: t.key,
     url: t.url ?? (JIRA_BASE ? JIRA_BASE + t.key : ''),
     summary: t.summary,
+    fixVersions: Array.isArray(t.fixVersions) ? t.fixVersions.map(String) : [],
     status: t.status,
     statusCategory: t.statusCategory,
     priority: t.priority ?? '',
@@ -270,6 +279,13 @@ a.seg:hover{outline:1px solid var(--fg)}
 .block div:last-child{border-right:0}
 .block .ico{font-family:system-ui,"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;margin-right:4px}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fvbar{margin:-6px 0 14px}
+details.fv{position:relative;display:inline-block}
+details.fv>summary{cursor:pointer;list-style:none;font:500 12px var(--mono);color:var(--ink);background:var(--panel);border:1px solid var(--ink);padding:5px 10px;text-transform:uppercase;letter-spacing:.06em}
+details.fv>summary::-webkit-details-marker{display:none}
+.fvlist{position:absolute;z-index:5;top:100%;left:0;margin-top:4px;background:var(--panel);border:1px solid var(--ink);padding:8px 10px;display:grid;gap:6px;min-width:240px;max-height:60vh;overflow:auto;font:500 12px var(--mono);color:var(--fg);box-shadow:0 4px 12px rgba(20,35,61,.12)}
+.fvopt{display:flex;gap:7px;align-items:center;white-space:nowrap;cursor:pointer}
+.fvall{justify-self:start;font:500 11px var(--mono);color:var(--accent);background:none;border:0;padding:0;cursor:pointer;text-decoration:underline}
 @media (max-width:520px){.board{grid-auto-columns:minmax(260px,86%)}.card{padding:9px}}
 `;
 
@@ -297,8 +313,22 @@ function rich(tag,cls,text){
  if(last<text.length)e.appendChild(document.createTextNode(text.slice(last)));
  return e}
 function hasWarn(r){return r.flags.some(function(f){return f.level==='warn'})}
-var live=rows.filter(function(r){return !r.backlog});
+var all=data.rows;rows=all;
 var sum=document.getElementById('summary');
+var board=document.getElementById('board');
+var FV_KEY='workbench.fixVersions';
+var NONE='(no fix version)';
+function loadPick(){try{var s=JSON.parse(localStorage.getItem(FV_KEY)||'null');return Array.isArray(s)?s:null}catch(e){return null}}
+function savePick(p){try{localStorage.setItem(FV_KEY,JSON.stringify(p))}catch(e){}}
+var fvNames=[];all.forEach(function(r){(r.fixVersions||[]).forEach(function(v){if(fvNames.indexOf(v)<0)fvNames.push(v)})});fvNames.sort();
+var fvOpts=fvNames.concat(all.some(function(r){return !(r.fixVersions||[]).length})?[NONE]:[]);
+var pick=loadPick();
+var picked=pick?fvOpts.filter(function(o){return pick.indexOf(o)>=0}):fvOpts.slice();
+function visible(r){var v=r.fixVersions||[];if(!v.length)return picked.indexOf(NONE)>=0;return v.some(function(x){return picked.indexOf(x)>=0})}
+function draw(){
+rows=all.filter(visible);
+sum.innerHTML='';board.innerHTML='';
+var live=rows.filter(function(r){return !r.backlog});
 function chip(label,n,bad){var li=el('li',bad?'bad':'');li.appendChild(el('b',null,String(n)));li.appendChild(document.createTextNode(' '+label));sum.appendChild(li)}
 chip('in flight',live.length);
 chip('need you',live.filter(function(r){return r.next.kind==='action'}).length);
@@ -349,7 +379,6 @@ function card(r){
  if(r.lastComment)m.appendChild(el('span',null,'Last comment '+ago(r.lastComment.ageDays)));
  if(m.childNodes.length)c.appendChild(m);
  return c}
-var board=document.getElementById('board');
 cols.forEach(function(name){
  var list=rows.filter(function(r){return r.status===name}).sort(function(a,b){return rank(a)-rank(b)||(b.updated>a.updated?1:-1)});
  var col=el('section','colm');
@@ -363,6 +392,21 @@ cols.forEach(function(name){
   b.addEventListener('click',function(){open=!open;col.querySelectorAll('[data-extra]').forEach(function(x){x.hidden=!open});b.textContent=open?'Show fewer':'Show '+(list.length-LIMIT)+' more'});
   col.appendChild(b)}
  board.appendChild(col)});
+}
+function buildFv(){
+ var bar=document.getElementById('fvbar');
+ if(!fvOpts.length)return;
+ var det=el('details','fv');det.appendChild(el('summary',null,'Fix version'));
+ var box=el('div','fvlist');
+ var cbs=[];
+ function sync(){picked=fvOpts.filter(function(o,i){return cbs[i].checked});savePick(picked);draw()}
+ var showAll=el('button','fvall','Show all');showAll.type='button';
+ showAll.addEventListener('click',function(){cbs.forEach(function(c){c.checked=true});sync()});
+ box.appendChild(showAll);
+ fvOpts.forEach(function(o){var lab=el('label','fvopt');var cb=document.createElement('input');cb.type='checkbox';cb.value=o;cb.checked=picked.indexOf(o)>=0;cb.addEventListener('change',sync);cbs.push(cb);lab.appendChild(cb);lab.appendChild(document.createTextNode(o));box.appendChild(lab)});
+ det.appendChild(box);bar.appendChild(det);
+}
+buildFv();draw();
 })();
 `;
 
@@ -377,6 +421,7 @@ function render() {
 <div class="wrap">
 <header><h1><span class="ico">🛠️</span>My Workbench</h1><span class="asof" id="asof"></span></header>
 <ul class="summary" id="summary"></ul>
+<div class="fvbar" id="fvbar"></div>
 <main class="board" id="board"></main>
 <footer class="block" id="block"></footer>
 </div>

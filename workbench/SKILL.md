@@ -48,6 +48,7 @@ it names your repo and Jira site, which is why nothing of the sort is hard-coded
 | `WORKBENCH_JIRA_CLOUD_ID` | no | Jira cloud id. Unset: call `getAccessibleAtlassianResources` once and use the site it returns |
 | `WORKBENCH_PLANS_DIR` | no | Folder of plan notes, searched recursively for `*plan*.md` whose path contains the ticket key. Empty skips plans |
 | `WORKBENCH_PROD_ENV` | no | GitHub deployment environment that means "live" (default `production`) |
+| `WORKBENCH_CODE_DONE_STATUSES` | no | Comma-separated Jira statuses that mean the code is merged and only validation is left (default `Testing`). A ticket in one of them no longer blocks anything |
 
 If the config file is missing or `WORKBENCH_REPOS` is empty, stop and tell the user to create it from
 `config.example`; do not guess a repo or a site.
@@ -60,15 +61,16 @@ same page. Never rename it, never publish a second page with that title.
 1. Resolve the Jira site (`WORKBENCH_JIRA_CLOUD_ID`, else `getAccessibleAtlassianResources`). Search with `searchJiraIssuesUsingJql`:
    `assignee = currentUser() AND statusCategory != Done AND issuetype != Epic ORDER BY updated DESC`
    (epics are containers, not work, so they never appear on the board), fields
-   `summary, status, priority, duedate, updated, labels, customfield_10016` (story points).
-2. Read the issue links with a second search over the same JQL: `fields: ["issuelinks"]` and
-   `view: "full"` (the compact view drops links). Each link has a `type` (with `inward` and `outward`
+   `summary, status, priority, duedate, updated, labels, customfield_10016` (story points). The compact view
+   omits `fixVersions`, so take fix versions from step 2 (full view).
+2. Read the issue links and fix versions with a second search over the same JQL: `fields: ["issuelinks", "fixVersions"]`
+   and `view: "full"` (the compact view drops both). Each fix version has a `name`; a ticket with none has `[]`. Each link has a `type` (with `inward` and `outward`
    wording) and either an `inwardIssue` or an `outwardIssue` carrying the other ticket's `key`, `summary`
    and `status` (`name` and `statusCategory.key`).
 3. For every in-flight ticket, read its newest comment with `listJiraIssueComments`
    (`orderBy: -created`, `maxResults: 1`). Backlog tickets need no comment.
 4. Write `tickets.json` in the scratchpad **from this run's search result only**: an array of
-   `{key, summary, status, statusCategory, priority, due, points, updated, labels,
+   `{key, summary, status, statusCategory, priority, due, points, updated, labels, fixVersions (array of version names, [] when none),
    links: [{relation, key, summary, status, statusCategory}],
    lastComment: {created, author, excerpt}}`. `statusCategory` is `new` (To Do/Backlog),
    `indeterminate` (in progress) or `done`. `excerpt` is the comment's first ~200 characters
@@ -112,13 +114,19 @@ The rules are mechanical so the same facts always give the same result:
 - **Stale comment**: a flag when the newest merge is newer than the ticket's last comment.
 - **Blocked**: a ticket is blocked when one of its links, read from its own side, says it depends on another
   ticket ("is blocked by", "depends on", "waits for", "should start after", "has to be done after", "follows",
-  "preceded by") and that other ticket is not Done. A dependency that is already Done no longer blocks, and
+  "preceded by") and that other ticket is not finished. A dependency that is Done, or in a code-done status
+  (`WORKBENCH_CODE_DONE_STATUSES`, default `Testing`: its code is merged and only validation is left), no longer blocks, and
   "blocks" or "relates to" links never make a ticket blocked. A blocked ticket whose next step was "Do" becomes
   "Wait" with the blocker named, and the original step is kept after "Then:".
 
 The board has one column per Jira status in the order Backlog, To Do, In Progress, Code Review, then any
 other status. Within a column, cards with a mismatch warning come first, then "Do", "Wait", "Check".
 The Backlog column shows six cards and a "Show more" button.
+The page has a **Fix version** dropdown above the board: one checkbox per fix version found on the tickets, plus
+`(no fix version)` when some ticket has none. Every box is checked by default. Unchecking hides the tickets
+whose fix versions are all unchecked; a ticket with several versions shows while any of them is checked. The
+summary bar and columns count only what is shown. The choice is saved in the viewer's browser (localStorage) and
+"Show all" resets it. Filtering happens in the page, so changing it needs no Jira call and no republish.
 The page is a light blueprint: graph-paper background, blue drafting lines, monospace lettering, dimension-line
 column headers and a drawing title block. A tools emoji heads the page and each machine pill carries a laptop
 emoji. The `<title>` stays plain `My Workbench` (no emoji) because machines find the page by that exact title.
@@ -128,7 +136,7 @@ where `N` counts automatic removals from the queue that did not end in a merge (
 dequeues are not counted. Hover for the PR number and every reason, manual ones included.
 A ticket that holds up other tickets (a "blocks" link to a ticket that is not Done) gets a `🔥 N` pill, where
 `N` is how many unfinished tickets it is holding up. Hover the pill to see which. Holding up a Done ticket does
-not count, and a ticket can be both blocked and blocking.
+not count, a ticket in a code-done status holds nothing up, and a ticket can be both blocked and blocking.
 Blocked cards get a red dashed edge, a hatched background and a `🚧 Blocked` pill, sort below the unblocked
 cards in an active column but first in Backlog and To Do (so they never hide behind "Show more"), and the
 summary bar counts them. Cards in Backlog or To Do show the blocker line instead of
